@@ -5,33 +5,36 @@
 # Kubernetes Secret before Helm install.
 #
 # Prerequisites:
-#   1. Create a DAP general secret (e.g., "artifactory-license") containing
-#      the raw Artifactory license text.  Paste the full license content
-#      starting with "products:" — do NOT base64-encode it.
+#   1. DAP Kubernetes credentials secret (type: k8s) with proxy_settings
+#      for SaaS DAPO compatibility.
+#   2. Target infrastructure deployment (Kubernetes cluster).
+#   3. DAP general secret (e.g., "artifactory-license") containing the
+#      raw Artifactory license text.
 #
 # DAP UI steps:
-#   1. Credentials       → select your Kubernetes credentials secret
+#   1. Credentials       → select Kubernetes credentials secret
+#                         → select Target Infrastructure ID
 #   2. Database           → set Create Bundled Database Secret to 1
 #   3. Licensing          → set Create License Secret to 1
-#                         → select the license secret from the dropdown
-#   4. Leave other groups at defaults
-#   5. Click Deploy
+#                         → select the license secret
+#   4. Click Deploy
 
 inputs:
 
-  # ── Credentials (required) ───────────────────────────────────────
+  # ── Credentials ──────────────────────────────────────────────────
   k8s_credentials: my-k8s-secret
+  target_deployment_id: my-cluster-deployment
 
   # ── Infrastructure ───────────────────────────────────────────────
   namespace: jfrog-platform
 
   # ── Database ─────────────────────────────────────────────────────
   postgresql_enabled: "true"
-  create_bundled_db_secret: 1                 # Yes — create K8s secret with bundled defaults
+  create_bundled_db_secret: 1
 
   # ── Licensing ────────────────────────────────────────────────────
-  create_license_secret: 1                # Yes — create K8s Secret with license
-  license_secret_ref: artifactory-license # DAP general secret name
+  create_license_secret: 1
+  license_secret_ref: artifactory-license
 
   # ── Chart Settings ──────────────────────────────────────────────
   release_name: jfrog-platform

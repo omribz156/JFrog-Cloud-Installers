@@ -7,7 +7,7 @@
 dsl_definitions:
   jfrog_repo_config: &jfrog_repo_config
     name: jfrog
-    repo_url: https://charts.jfrog.io
+    repo_url: { get_input: jfrog_helm_repo_url }
 
 node_templates:
 
@@ -26,6 +26,7 @@ node_templates:
     type: dell.nodes.helm.Release
     properties:
       client_config: { get_secret: { get_input: k8s_credentials } }
+      rollback: false
       resource_config:
         name: { get_input: release_name }
         chart: jfrog/jfrog-platform
@@ -74,7 +75,7 @@ node_templates:
           - name: global.database.sslMode
             value: { get_input: database_ssl_mode }
           - name: global.database.secrets.adminPassword.name
-            value: jfrog-platform-database-creds
+            value: { get_input: database_secret_name }
           - name: global.database.secrets.adminPassword.key
             value: db-admin-password
           - name: artifactory.database.type
@@ -82,15 +83,15 @@ node_templates:
           - name: artifactory.database.driver
             value: "org.postgresql.Driver"
           - name: artifactory.database.secrets.user.name
-            value: jfrog-platform-database-creds
+            value: { get_input: database_secret_name }
           - name: artifactory.database.secrets.user.key
             value: db-user
           - name: artifactory.database.secrets.password.name
-            value: jfrog-platform-database-creds
+            value: { get_input: database_secret_name }
           - name: artifactory.database.secrets.password.key
             value: db-password
           - name: artifactory.database.secrets.url.name
-            value: jfrog-platform-database-creds
+            value: { get_input: database_secret_name }
           - name: artifactory.database.secrets.url.key
             value: db-url
           - name: xray.enabled
@@ -98,17 +99,21 @@ node_templates:
           - name: distribution.enabled
             value: "false"
           - name: artifactory.artifactory.license.secret
-            value: jfrog-platform-license
+            value: { get_input: license_secret_name }
           - name: artifactory.artifactory.license.dataKey
             value: artifactory.lic
+          - name: artifactory.artifactory.masterKeySecretName
+            value: { get_input: master_key_secret_name }
+          - name: artifactory.artifactory.joinKeySecretName
+            value: { get_input: join_key_secret_name }
         flags:
           - name: namespace
             value: { get_input: namespace }
+          - name: create-namespace
           - name: version
             value: { get_input: chart_version }
           - name: atomic
           - name: wait
-          - name: create-namespace
           - name: timeout
             value: "10m0s"
     relationships:
@@ -118,9 +123,40 @@ node_templates:
         type: dell.relationships.depends_on
       - target: license_secret
         type: dell.relationships.depends_on
+      - target: master_key_secret
+        type: dell.relationships.depends_on
+      - target: join_key_secret
+        type: dell.relationships.depends_on
       - target: database_credentials_bundled
         type: dell.relationships.depends_on
       - target: database_credentials_external
         type: dell.relationships.depends_on
-      - target: ingress_nginx_release
-        type: dell.relationships.depends_on
+
+capabilities:
+  release_name:
+    description: Name of the deployed Helm release
+    value: { get_input: release_name }
+  namespace:
+    description: Kubernetes namespace of the deployment
+    value: { get_input: namespace }
+  sizing:
+    description: Applied sizing template
+    value: { get_input: sizing_template }
+  platform_url_ingress:
+    description: Artifactory URL when using ingress deployment mode.
+    value:
+      concat:
+        - "http://"
+        - { get_input: ingress_host }
+        - "/artifactory"
+  platform_url_command:
+    description: >-
+      Run this command to get the Artifactory external IP when using
+      nginx/LoadBalancer deployment mode.
+    value:
+      concat:
+        - "kubectl get svc "
+        - { get_input: release_name }
+        - "-artifactory-nginx -n "
+        - { get_input: namespace }
+        - " -o jsonpath='{.status.loadBalancer.ingress[0].ip}'"

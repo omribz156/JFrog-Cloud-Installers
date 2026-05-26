@@ -7,9 +7,12 @@
 dsl_definitions:
   ingress_nginx_repo_config: &ingress_nginx_repo_config
     name: ingress-nginx
-    repo_url: https://kubernetes.github.io/ingress-nginx
+    repo_url: { get_input: ingress_nginx_repo_url }
 
 node_templates:
+
+  helm_binary:
+    type: dell.nodes.helm.Binary
 
   ingress_nginx_repo:
     type: dell.nodes.helm.Repo
@@ -23,15 +26,16 @@ node_templates:
     type: dell.nodes.helm.Release
     properties:
       client_config: { get_secret: { get_input: k8s_credentials } }
+      rollback: false
       resource_config:
-        name: ingress-nginx
+        name: { get_input: release_name }
         chart: ingress-nginx/ingress-nginx
         set_values:
           - name: controller.config.use-forwarded-headers
             value: "true"
         flags:
           - name: namespace
-            value: ingress-nginx
+            value: { get_input: namespace }
           - name: create-namespace
           - name: version
             value: { get_input: ingress_nginx_version }
@@ -39,12 +43,16 @@ node_templates:
           - name: wait
           - name: timeout
             value: "5m0s"
-    capabilities:
-      scalable:
-        properties:
-          default_instances: { get_input: install_ingress_controller }
     relationships:
       - target: helm_binary
         type: dell.relationships.helm.run_on_host
       - target: ingress_nginx_repo
         type: dell.relationships.depends_on
+
+capabilities:
+  release_name:
+    description: Name of the ingress-nginx Helm release
+    value: { get_input: release_name }
+  namespace:
+    description: Namespace where ingress-nginx is installed
+    value: { get_input: namespace }

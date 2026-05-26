@@ -1,0 +1,57 @@
+# Copyright (c) 2026 JFrog Ltd. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0.
+# See LICENSE file in the project root for full license information.
+---
+
+input_groups:
+  credentials:
+    display_label: Credentials
+    collapsible: true
+    index: 0
+    inputs:
+      - k8s_credentials
+  chart_settings:
+    display_label: Chart Settings
+    collapsible: true
+    index: 1
+    inputs:
+      - ingress_nginx_version
+      - ingress_nginx_repo_url
+
+inputs:
+
+  k8s_credentials:
+    type: string
+    hidden: false
+    allow_update: false
+    required: true
+    display_label: Kubernetes Credentials Secret
+    description: DAP secret of type k8s storing Kubernetes credentials.
+    display:
+      group: credentials
+      index: 0
+
+  ingress_nginx_version:
+    type: string
+    hidden: false
+    allow_update: true
+    required: true
+    display_label: Ingress NGINX Chart Version
+    description: ingress-nginx Helm chart version to install.
+    default: 4.12.1
+    display:
+      group: chart_settings
+      index: 0
+
+  ingress_nginx_repo_url:
+    type: string
+    hidden: false
+    allow_update: false
+    required: true
+    display_label: Ingress NGINX Helm Repository
+    description: Helm repository URL for ingress-nginx.
+    default: https://kubernetes.github.io/ingress-nginx
+    display:
+      group: chart_settings
+      index: 1

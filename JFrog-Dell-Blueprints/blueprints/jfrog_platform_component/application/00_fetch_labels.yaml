@@ -1,0 +1,58 @@
+# Copyright (c) 2026 JFrog Ltd. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0.
+# See LICENSE file in the project root for full license information.
+---
+
+# fetch_labels copies the target_id label from the target infrastructure
+# deployment onto this deployment so SaaS DAPO can track the
+# infrastructure linkage.  Required for SaaS DAPO deployments
+# (per Dell review item #8).
+
+node_templates:
+
+  fetch_labels:
+    type: dell.nodes.Root
+    interfaces:
+      dell.interfaces.lifecycle:
+        precreate:
+          executor: central_deployment_agent
+          inputs:
+            target_deployment_id: { get_input: target_deployment_id }
+          implementation: |
+            #!/usr/bin/env python3
+            from dell import ctx
+            from dell.state import ctx_parameters as inputs
+            from dell.manager import get_rest_client
+
+            client = get_rest_client()
+            target_id = inputs.get("target_deployment_id")
+            this_dep = client.deployments.get(ctx.deployment.id)
+            target_dep = client.deployments.get(target_id)
+
+            ctx.logger.info("Current labels: %s", this_dep.labels)
+            ctx.logger.info("Target labels:  %s", target_dep.labels)
+
+            labels = []
+            for label in this_dep.labels:
+                key = label.key if hasattr(label, "key") else label.get("key")
+                val = label.value if hasattr(label, "value") else label.get("value")
+                labels.append({key: val})
+
+            target_id_value = None
+            for label in target_dep.labels:
+                key = label.key if hasattr(label, "key") else label.get("key")
+                if key == "target_id":
+                    target_id_value = label.value if hasattr(label, "value") else label.get("value")
+                    break
+
+            if target_id_value is None:
+                ctx.logger.warning(
+                    "target_id label not found on deployment %r -- "
+                    "SaaS DAPO infrastructure linkage will be skipped",
+                    target_id,
+                )
+            else:
+                labels.append({"target_id": target_id_value})
+                ctx.logger.info("Updating labels to: %s", labels)
+                client.deployments.update_labels(ctx.deployment.id, labels)
