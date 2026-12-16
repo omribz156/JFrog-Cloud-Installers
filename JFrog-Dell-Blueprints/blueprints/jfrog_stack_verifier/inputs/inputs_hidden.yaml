@@ -1,0 +1,119 @@
+# Copyright (c) 2026 JFrog Ltd. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0.
+# See LICENSE file in the project root for full license information.
+---
+
+inputs:
+
+  # [air-gapped] Verifier image path/tag; hosted under container_registry_name,
+  # so it resolves to an internal registry in disconnected environments.
+  blueprint_job_image:
+    type: string
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: Stack Verifier Job Image
+    description: >-
+      Image used by the verification Kubernetes Job, as image/path:tag,
+      image/path@sha256:<digest>, or image/path:tag@sha256:<digest>
+      (digest pinning recommended for supply-chain integrity).
+    default: "dtzar/helm-kubectl@sha256:d02d8d02a24d67e4851503cc443e7eb2358383c9c052f699c262409cd05dae55"
+
+  k8s_min_version:
+    type: string
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: Minimum Kubernetes Version
+    description: Minimum acceptable Kubernetes server version.
+    default: "v1.30"
+
+  min_ready_nodes:
+    type: integer
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: Minimum Ready Nodes
+    description: Minimum number of Ready nodes required.
+    default: 1
+  db_connectivity_timeout_seconds:
+    type: integer
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: Database Connectivity Timeout (seconds)
+    description: >-
+      Timeout, in seconds, for the external PostgreSQL TCP reachability
+      check performed by the stack verifier Job.
+    default: 10
+  service_account_name:
+    type: string
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: Service Account Name
+    description: ServiceAccount used by the verification Job.
+    default: jfrog-stack-verifier-sa
+
+  cluster_role_name:
+    type: string
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: ClusterRole Name
+    description: >-
+      Least-privilege ClusterRole granting the verifier Job read-only
+      access to nodes, storageclasses, and ingressclasses.
+    default: jfrog-stack-verifier-role
+
+  cluster_role_binding_name:
+    type: string
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: ClusterRoleBinding Name
+    description: ClusterRoleBinding granting read access to the verifier Job.
+    default: jfrog-stack-verifier-crb
+
+  pull_secret_name:
+    type: string
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: Image Pull Secret Name
+    description: Secret name created in the target namespace for pulling the verifier image.
+    default: jfrog-stack-verifier-pull-secret
+
+  # [air-gapped] Gate (0/1) for the image-pull Secret node. Resolved by the
+  # orchestrator from its true/false toggle; feeds scalable.default_instances.
+  create_pull_secret:
+    type: integer
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: Pull From Private Registry
+    description: >-
+      Gate (0/1) for the image-pull Secret node. Resolved by the
+      orchestrator from its true/false toggle. 1 = the verifier image
+      lives in a private registry; create an image-pull Secret from the
+      supplied credentials and attach it to the Job. 0 = public registry;
+      skip the pull Secret and let the Job pull anonymously.
+    default: 0
+  container_registry_name:
+    type: string
+    hidden: true
+    allow_update: false
+    required: true
+    display_label: Container Registry Hostname
+    description: Registry the verifier image is pulled from.
+    default: docker.io
+
+  # [air-gapped] Credentials for an internal / private container registry.
+  container_registry_credentials_secret:
+    type: string
+    hidden: true
+    allow_update: false
+    required: false
+    display_label: Container Registry Credentials Secret
+    description: Optional DAP basic_auth secret with username/password.

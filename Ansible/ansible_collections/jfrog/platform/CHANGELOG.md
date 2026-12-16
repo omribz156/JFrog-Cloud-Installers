@@ -1,10 +1,74 @@
 # JFrog Platform Ansible Collection Changelog
 All changes to this collection will be documented in this file.
 
+## [Unreleased]
+* Add configurable service user shell variables for Artifactory, Xray, and Distribution roles.
+
+## [11.6.5] - September 11, 2026
+* Update dependency artifactory version to 7.161.26
+* Update dependency xray version to 3.150.36
+
+## [11.6.3] - August 28, 2026
+* Update dependency artifactory version to 7.161.20
+
+## [11.6.2] - August 26, 2026
+* Update dependency artifactory version to 7.161.19
+* Update dependency xray version to 3.150.33
+* Artifactory/Xray/Distribution - Fix `$JFROG_HOME` being left owned by `root` after install/upgrade
+
+## [11.6.1] - August 13, 2026
+* Update dependency artifactory version to 7.161.16
+* Update dependency xray version to 3.150.23
+* Update dependency distribution version to 2.52.16
+* Artifactory/Xray/Distribution - Fix files ownership tasks to only chown paths with wrong owner/group [GH-527](https://github.com/jfrog/JFrog-Cloud-Installers/pull/527)
+
+## [11.6.0] - July 29, 2026
+* Added SLES 15 (SUSE), RHEL 10 and Debian 13 (trixie) support
+* artifactory_nginx: fix `Check required variables` for ansible-core 2.19+ strict-boolean conditionals without requiring `ALLOW_BROKEN_CONDITIONALS`
+* Update dependency artifactory version to 7.161.15
+* Update dependency xray version to 3.150.17
+* Update dependency distribution version to 2.52.2
+
+## [11.5.13] - July 29, 2026
+* Update dependency xray version to 3.143.34
+
+## [11.5.12] - July 28, 2026
+* Update dependency artifactory version to 7.146.34
+
+## [11.5.11] - July 22, 2026
+* Update dependency artifactory version to 7.146.29
+
+## [11.5.10] - July 21, 2026
+* Update dependency artifactory version to 7.146.28
+* Update dependency xray version to 3.143.31
+
+## [11.5.9] - July 16, 2026
+* Update dependency artifactory version to 7.146.27
+
+## [11.5.8] - July 11, 2026
+* Update dependency artifactory version to 7.146.25
+* Update dependency distribution version to 2.52.2
+
+## [11.5.7] - July 06, 2026
+* Update dependency xray version to 3.143.30
+
+## [11.5.6] - June 29, 2026
+* Update dependency artifactory version to 7.146.22
+* Fixed sensitive data exposure in Ansible roles - added `no_log: true` to tasks handling secrets
+
+## [11.5.5] - June 15, 2026
+* Update dependency artifactory version to 7.146.17
+* Update dependency xray version to 3.143.26
+* Update dependency distribution version to 2.40.5
+
+## [11.5.4] - May 28, 2026
+* Update dependency artifactory version to 7.146.15
+* Update dependency artifactory version to 7.146.13
+* Update dependency xray version to 3.143.19
+
 ## [11.5.3] - May 19, 2026
 * Update dependency artifactory version to 7.146.12
 * Update dependency xray version to 3.143.16
-* Add configurable service user shell variables for Artifactory, Xray, and Distribution roles.
 
 ## [11.5.2] - May 13, 2026
 * Update dependency artifactory version to 7.146.10

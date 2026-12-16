@@ -53,6 +53,7 @@
     src: "{{ distribution_system_yaml_template }}"
     dest: "{{ distribution_home }}/var/etc/system.yaml"
     mode: 0644
+  no_log: true
   when:
     - distribution_systemyaml is defined
     - distribution_systemyaml | length > 0
@@ -92,14 +93,8 @@
     mode: 0644
   notify: Restart distribution
 
-- name: Update distribution permissions
-  become: true
-  ansible.builtin.file:
-    path: "{{ distribution_home }}"
-    state: directory
-    recurse: true
-    owner: "{{ distribution_user }}"
-    group: "{{ distribution_group }}"
+- name: Ensure permissions are correct
+  ansible.builtin.include_tasks: shared/ensure_permissions_correct.yml
 
 - name: Allow using crontab
   ansible.builtin.lineinfile:
@@ -125,6 +120,6 @@
     status_code: 200
   register: result
   until: result is succeeded
-  retries: 25
-  delay: 5
+  retries: "{{ distribution_health_retries }}"
+  delay: "{{ distribution_health_delay }}"
   when: not ansible_check_mode

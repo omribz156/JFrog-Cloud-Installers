@@ -10,11 +10,6 @@ on:
         required: false
         default: false
         type: boolean
-      create_release:
-        description: 'Create GitHub release for updated ansible collection (optional)'
-        required: false
-        default: false
-        type: boolean
 
 jobs:
   check-ansible-update:
@@ -57,7 +52,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Update and Create PR for collection 
+      - name: Install yq
+        run: |
+          sudo curl -sL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -o /usr/bin/yq
+          sudo chmod +x /usr/bin/yq
+
+      - name: Update and Create PR for collection
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ARTIFACTORY_URL: "https://releases.jfrog.io/artifactory/ansible/collections/jfrog/platform/"
@@ -165,34 +165,64 @@ jobs:
             echo "Only whitespace changes detected, skipping commit"
             git reset HEAD "$COLLECTION_DIR"
           elif git commit -m "[ansible] JFrog Platform ${VERSION} release"; then
-              # Create and push tag
-              RAW_TAG="ansible-platform-${VERSION}"
-              TAG="${RAW_TAG//\//-}"
-              git tag "$TAG"
-              
-              # Push branch and tag
+              # Push the update branch
               git push origin "$BRANCH"
-              git push origin "$TAG"
 
-              # Create PR with detailed information
+              # Create PR with detailed information. Created before the
+              # release so its number can be linked from the release notes'
+              # "Full Changelog" line.
               TITLE="[ansible] JFrog Platform ${VERSION} release"
               BODY="## Ansible Collection Update Details
 
               🔄 Updating JFrog Platform Ansible Collection
               - Version: ${VERSION}
               - Previous Version: ${{ needs.check-ansible-update.outputs.current-version }}
-                            
+
               This is an automated update by the JFrog Ansible Collection update workflow."
 
-              gh pr create \
+              PR_URL=$(gh pr create \
                 --title "$TITLE" \
                 --body "$BODY" \
                 --base "${{ github.event.repository.default_branch }}" \
                 --head "$BRANCH" \
                 --label "automated" \
-                --label "ansible"
+                --label "ansible")
+              PR_NUMBER="${PR_URL##*/}"
 
-              echo "Successfully created PR for Ansible Collection update"
+              echo "Successfully created PR for Ansible Collection update: $PR_URL"
+
+              # Generate full release notes (changelog delta, dependency
+              # version summary, official docs links, Full Changelog link to
+              # this PR's diff) from releases.jfrog.io (the collection
+              # itself) artifactory, xray,
+              # distribution).
+              TAG="ansible-platform-${VERSION}"
+              NOTES_FILE="$(mktemp)"
+              chmod +x .github/workflows/generate_ansible_release_notes.sh
+              .github/workflows/generate_ansible_release_notes.sh \
+                "$VERSION" "${{ needs.check-ansible-update.outputs.current-version }}" "$PR_NUMBER" > "$NOTES_FILE"
+
+              # Create the GitHub release; this creates the tag at the
+              # branch commit. No standalone tag is pushed separately.
+              gh release create "$TAG" \
+                --target "$BRANCH" \
+                --title "[ansible] JFrog Platform ${VERSION}" \
+                --notes-file "$NOTES_FILE" \
+                || echo "::warning::Release for $TAG may already exist"
+              rm -f "$NOTES_FILE"
+
+              # Auto-merge only when the changelog has no GitHub references
+              # (e.g. "GH-2177"). Those usually point at issues/PRs a human
+              # should review, so leave such PRs open. Only the changelog
+              # entries added by this update are inspected.
+              CHANGELOG_FILE="$COLLECTION_DIR/CHANGELOG.md"
+              if git show HEAD -- "$CHANGELOG_FILE" | grep -E '^\+' | grep -qE 'GH-[0-9]+'; then
+                echo "::notice::Changelog contains GitHub references (GH-...); leaving PR open for manual review"
+              else
+                echo "No GitHub references in changelog; auto-merging PR"
+                gh pr merge "$PR_URL" --squash --delete-branch \
+                  || echo "::warning::auto-merge failed (checks/permissions?); PR left open"
+              fi
           else
               echo "No meaningful changes detected for Ansible Collection"
               # Clean up the branch if no changes
@@ -202,20 +232,3 @@ jobs:
 
           # Return to default branch
           git checkout "${{ github.event.repository.default_branch }}"
-
-
-      - name: Create GitHub Releases (if enabled)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        if: ${{ inputs.create_release == 'true' }}
-        run: |
-          VERSION="${{ needs.check-ansible-update.outputs.latest-version }}"
-          TAG="platform-${VERSION}"
-          
-          gh release create "$TAG" \
-            --title "JFrog Platform Ansible Collection ${VERSION}" \
-            --notes "Release for JFrog Platform Ansible Collection ${VERSION}
-            
-            Changes in this release:
-            ${needs.check-ansible-update.outputs.update-summary}" \
-            || echo "Release already exists"

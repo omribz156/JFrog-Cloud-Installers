@@ -1,62 +1,63 @@
 # JFrog Dell Blueprints
 
-Dell Blueprints that deploy JFrog products onto Kubernetes clusters using the Dell Application Platform (DAP). Each blueprint is a TOSCA-based definition (`dell_1_1`) that wraps an official JFrog Platform Helm chart and exposes it as a self-service catalog item within DAP.
+Dell-certified TOSCA (`dell_1_1`) blueprints that deploy JFrog Platform onto Kubernetes via the Dell Application Platform (DAP). The bundle follows the Dell multi-component structure: a top-level orchestrator delegates to three component blueprints (input validator, stack verifier, and the JFrog Platform Helm release) that ship as a single `manifest.yaml`-indexed bundle. An ingress controller is a cluster prerequisite and is not installed by this bundle. Initial release is **v1.0.0**.
+
+## Bundle Architecture
+
+```
+JFrog Platform Top-Level (orchestrator)
+        │
+        ├── Input Validator        (central agent — Python, no K8s)
+        ├── Stack Verifier          (K8s Job — kubectl-based checks)
+        └── JFrog Platform Component (labels + namespace/secrets + Helm release + ingress TLS + LB endpoint discovery)
+```
+
+Execution order enforced via `dell.relationships.depends_on`: input validation → stack verification → JFrog Platform install. An ingress controller must already exist in the cluster (prerequisite) when using Ingress mode.
 
 ## Available Blueprints
 
-### jfrog-platform
+| Blueprint ID | Type | Purpose |
+|---|---|---|
+| `jfrog_platform_top_level` | environment | Top-level orchestrator that wires the three components together. This is the deployment entrypoint shown to end-users. |
+| `jfrog_input_validator` | utility | Validates user inputs (formats + DAP secret existence/structure) on the central deployment agent. |
+| `jfrog_stack_verifier` | utility | Runs a Kubernetes Job to validate cluster prerequisites (Kubernetes version, node readiness, storage class, ingress class, external DB connectivity). |
+| `jfrog_platform_component` | environment (helm) | Fetches infrastructure labels (SaaS DAPO `target_id`), creates namespace + DAP-derived K8s secrets, installs the JFrog Platform Helm chart with `rollback: false`, wires optional Ingress TLS, and discovers the bundled-NGINX LoadBalancer endpoint. |
 
-Deploys **JFrog Platform (Artifactory)** on a Kubernetes cluster using the official `jfrog/jfrog-platform` Helm chart.
+## Top-Level Inputs (User-Facing)
 
-**What it provisions:**
+The top-level orchestrator gathers all user-visible inputs in one UI and forwards subsets to each component. Highlights:
 
-- Kubernetes Namespace (created before Helm install via Kubernetes plugin)
-- JFrog Artifactory with NGINX reverse-proxy (LoadBalancer service)
-- PostgreSQL with persistent storage (bundled or external)
-- Kubernetes Secrets for database credentials and license (created via Kubernetes plugin before Helm install)
-- Configurable sizing templates (`xsmall` through `2xlarge`)
-- Optional NGINX Ingress Controller and Kubernetes Ingress for external access
-- Custom NGINX `mainConf` with optimised `worker_processes` (merged into sizing templates at build time)
+| Group | Input | Purpose |
+|---|---|---|
+| Credentials | `k8s_credentials` | DAP `k8s` secret with cluster access details. Required keys: `host`, `port`, `verify_ssl`, `ssl_ca_cert`; for `verify_ssl='TLS'` also `cert_file`/`key_file`, for `verify_ssl='Token'` also `token`. |
+| Credentials | `target_deployment_id` | DAP infrastructure deployment ID (`type: deployment_id`). Required so SaaS DAPO can copy the `target_id` label onto the deployment. |
+| Database | `postgresql_enabled` | `"false"` by default - the bundle assumes external PostgreSQL out of the box. Set to `"true"` only for trial / dev / single-replica deployments. |
+| Database | `database_credentials` | A single DAP Basic Authentication secret (`type: secret_key`, `constraints: - type: basic_auth_credentials`) holding the `username`/`password` for the Artifactory PostgreSQL user. **Required when `postgresql_enabled="false"`** (i.e., the default). |
+| Database | `database_admin_password` | DAP `general` secret holding the Postgres admin password. **Required when `postgresql_enabled="false"`**. |
+| Persistence | `persistence` | Storage mode: `storage-class` (PVC via a Kubernetes StorageClass) or `storage-type` (file-system / NFS). |
+| Networking | `nginx_enabled` / `ingress_enabled` | External access mode — the chart's bundled NGINX (LoadBalancer) vs a Kubernetes Ingress resource. Both are `"true"`/`"false"` strings. Ingress mode binds to an existing IngressClass; the ingress controller is a cluster prerequisite. |
+| Networking | `ingress_class_name` / `ingress_host` | The IngressClass to bind to and the DNS hostname for the Ingress. Shown and **required** only in Kubernetes Ingress mode (`nginx_enabled="false"`, `ingress_enabled="true"`); the validator also rejects the placeholder default `artifactory.example.com`. |
+| Networking | `ingress_tls_enabled` / `ingress_tls_secret_ref` | Serve the Kubernetes Ingress over HTTPS. `ingress_tls_secret_ref` is a required DAP `general` secret holding `tls.crt`/`tls.key`; the blueprint creates the `<release_name>-tls` Kubernetes TLS secret from it. When disabled, Artifactory is served over HTTP. |
+| Networking | `ingress_annotations` | An optional `dict` of annotations applied to `artifactory.ingress.annotations`, rendered to a Helm values file so values keep their exact YAML form (numbers, strings, multi-line blocks). Defaults to `{}` (no annotations). `nginx.org/redirect-to-https` is blueprint-managed from `ingress_tls_enabled` (set `"false"` when TLS is off, omitted when on) and ignored if set here. |
 
-**Inputs:**
+The full set of user-visible inputs lives in [blueprints/jfrog_platform_top_level/top_level/inputs.yaml](blueprints/jfrog_platform_top_level/top_level/inputs.yaml).
 
-| Group | Input | Description | Default |
-|---|---|---|---|
-| Credentials | `k8s_credentials` | DAP secret storing Kubernetes credentials (ssl_ca_cert, token) | — |
-| Infrastructure | `namespace` | Target Kubernetes namespace | `jfrog-platform` |
-| Persistence | `persistence` | Persistence mode: `storage_class` (PVC) or `storage_type` (file-system/nfs) | `storage_class` |
-| Persistence | `persistence_type` | Storage type: `file-system` or `nfs` (visible when `storage_type` selected) | `file-system` |
-| Persistence | `filesystem_cache_enabled` | Enable local file-system cache (`"true"` / `"false"`) | `"false"` |
-| Persistence | `storage_class` | Kubernetes StorageClass name (visible when `storage_class` selected) | `""` (cluster default) |
-| Persistence | `pvc_access_mode` | PVC access mode (visible when `storage_class` selected) | `ReadWriteOnce` |
-| Persistence | `pvc_size` | PVC storage size (visible when `storage_class` selected) | `20Gi` |
-| Persistence | `nfs_ip` | NFS server IP address (visible for nfs) | — |
-| Persistence | `nfs_capacity` | NFS storage capacity (visible for nfs) | `200Gi` |
-| Database | `postgresql_enabled` | Deploy bundled PostgreSQL subchart (`"true"` / `"false"`) | `"true"` |
-| Database | `create_bundled_db_secret` | Create K8s secret with bundled DB credentials: 0 = No, 1 = Yes (visible when bundled) | `0` |
-| Database | `create_external_db_secret` | Create K8s secret with external DB credentials: 0 = No, 1 = Yes (visible when external) | `0` |
-| Database | `database_admin_password` | DAP general secret for PostgreSQL admin password (visible when external) | — |
-| Database | `database_host` | PostgreSQL hostname (visible when external) | `jfrog-platform-postgresql` |
-| Database | `database_port` | PostgreSQL port (visible when external) | `5432` |
-| Database | `database_ssl_mode` | PostgreSQL SSL mode (visible when external) | `disable` |
-| Database | `database_user` | DAP general secret for database username (visible when external) | — |
-| Database | `database_password` | DAP general secret for database password (visible when external) | — |
-| Chart Settings | `release_name` | Helm release name | `jfrog-platform` |
-| Chart Settings | `chart_version` | Helm chart version (injected at build time) | `0.0.0` |
-| Chart Settings | `sizing_template` | Resource sizing profile (see Sizing Templates below) | `small` |
-| Licensing | `create_license_secret` | Create K8s license secret: 0 = No (trial mode), 1 = Yes | `0` |
-| Licensing | `license_secret_ref` | DAP general secret containing raw Artifactory license text | — |
-| Networking | `nginx_enabled` | Bundled NGINX with LoadBalancer (`"true"` / `"false"`) | `"true"` |
-| Networking | `ingress_enabled` | Kubernetes Ingress (visible when NGINX disabled) | `"false"` |
-| Networking | `install_ingress_controller` | Install ingress-nginx controller: 0 = No, 1 = Yes (visible for ingress) | `0` |
-| Networking | `ingress_class_name` | Kubernetes IngressClass name (visible for ingress) | `nginx` |
-| Networking | `ingress_host` | DNS hostname for the Ingress resource (visible for ingress) | `""` |
+### Hidden Inputs
 
-**Hidden inputs (auto-controlled):**
+`top_level/inputs_hidden.yaml` contains values that are not user-visible:
 
-No hidden database toggles. Both `create_bundled_db_secret` and `create_external_db_secret` are user-controlled visible inputs.
+- `blueprint_ids` — mapping of logical names to catalog blueprint IDs.
+- `*_revision_id` — 4-part `MAJOR.MINOR.PATCH.BUILD` revision strings, one per component.
+- `blueprint_job_image` — default verifier container image, pinned by digest (`dtzar/helm-kubectl@sha256:d02d8d02...`, the multi-arch manifest-list digest of the `3.19` tag).
+- `k8s_min_version`, `min_ready_nodes` — stack verifier thresholds.
+- `k8s_deployment_constraints` — label-constraint map used by the `target_deployment_id` `deployment_id` input.
+- `container_registry_credentials_secret`, `create_pull_secret` — optional private-registry pull credentials (DAP `general` secret + toggle) for the verifier image.
+- `jfrog_helm_repo_url`, `container_registry_name` — external Helm/registry URLs. Hidden, but overridable (e.g. for air-gapped mirrors) by editing `inputs_hidden.yaml` before building the bundle.
+- `chart_version` — `jfrog/jfrog-platform` Helm chart version, injected at packaging time by the Makefile from the resolved chart version. Hidden because the bundle ships pinned to a specific chart; the customer upgrades by uploading a new bundle, not by editing the input.
 
-**Sizing Templates:**
+The child blueprints `jfrog_input_validator/inputs/inputs_hidden.yaml` and `jfrog_platform_component/inputs/inputs_hidden.yaml` also carry `chart_version` as a hidden input so the chart version flows through to the validator and the Helm release without exposing it on any per-component form.
+
+## Sizing Templates
 
 | Template | Replicas | Artifactory CPU / Memory | PostgreSQL Memory | Recommended For |
 |---|---|---|---|---|
@@ -67,197 +68,194 @@ No hidden database toggles. Both `create_bundled_db_secret` and `create_external
 | `xlarge` | 4 | 2 CPU / 16 Gi each | 128 Gi | Very large organizations (~5000 users) |
 | `2xlarge` | 6 | 4 CPU / 24 Gi each | 256 Gi | Enterprise-scale (5000+ users) |
 
-> **Note:** Medium and above require Enterprise licenses (one per replica). CPU/Memory values shown are for the Artifactory main container only; each tier also scales NGINX, Router, Access, Metadata, and other sidecar containers proportionally.
-
-**Outputs:**
-
-| Capability | Description |
-|---|---|
-| `release_name` | Deployed Helm release name |
-| `namespace` | Kubernetes namespace of the deployment |
-| `sizing` | Applied sizing template |
-| `platform_url_ingress` | Artifactory URL when using ingress deployment mode |
-| `platform_url_command` | kubectl command to get LoadBalancer IP (nginx mode) |
+> Medium and above require Enterprise licenses (one per replica).
 
 ## Examples
 
-The `examples/` directory contains sample input configurations for common deployment scenarios. These are **not** included in the release zip — they are for reference only.
+The `examples/` directory contains sample input configurations (not packaged in the bundle):
 
 | Example | Description |
 |---|---|
-| [bundled-postgres-trial.yaml](examples/bundled-postgres-trial.yaml) | Simplest deployment — bundled PostgreSQL, trial mode, LoadBalancer |
-| [bundled-postgres-licensed.yaml](examples/bundled-postgres-licensed.yaml) | Bundled PostgreSQL with license from DAP secret |
-| [external-postgres-licensed.yaml](examples/external-postgres-licensed.yaml) | External PostgreSQL with credentials from DAP secrets |
-| [ingress-mode.yaml](examples/ingress-mode.yaml) | Kubernetes Ingress mode with optional ingress-nginx controller |
-| [ha-production.yaml](examples/ha-production.yaml) | Full HA production: external DB, HA license, Ingress, PVC storage |
-
-Each file includes DAP UI steps and explains what happens behind the scenes (hidden toggles, K8s Secrets created, etc.).
+| [external-postgres-licensed.yaml](examples/external-postgres-licensed.yaml) | **Default mode.** External PostgreSQL with a single `database_credentials` basic_auth secret + license. |
+| [ha-production.yaml](examples/ha-production.yaml) | Full HA production: external DB, HA license, injected master/join keys, Ingress over HTTPS, PVC storage. |
+| [bundled-postgres-trial.yaml](examples/bundled-postgres-trial.yaml) | Trial / dev: `postgresql_enabled: "true"`, LoadBalancer, no license. |
+| [bundled-postgres-licensed.yaml](examples/bundled-postgres-licensed.yaml) | Bundled PostgreSQL (opt-in) with a license from a DAP secret. |
+| [ingress-mode.yaml](examples/ingress-mode.yaml) | Kubernetes Ingress mode binding to a pre-installed ingress controller. |
+| [ingress-tls.yaml](examples/ingress-tls.yaml) | Kubernetes Ingress terminating HTTPS via a DAP TLS secret (`ingress_tls_enabled` + `ingress_tls_secret_ref`). |
+| [ingress-custom-annotations.yaml](examples/ingress-custom-annotations.yaml) | Kubernetes Ingress overriding `ingress_annotations` with a custom annotation map. |
+| [nfs-storage.yaml](examples/nfs-storage.yaml) | NFS-backed persistence (`persistence: storage-type`, `persistence_type: nfs`). |
 
 ## Repository Structure
 
 ```
-├── .github/workflows/
-│   ├── dell-release.yaml                   # GitHub Actions – builds zip & publishes release
-│   └── dell-validate-blueprints.yaml       # PR validation workflow
+# (repo root) .github/workflows/dell-release.yaml          # Builds bundle & publishes GitHub release
+# (repo root) .github/workflows/dell-validate-blueprints.yaml  # PR validation
+JFrog-Dell-Blueprints/
 ├── blueprints/
-│   └── jfrog-platform/
-│       ├── blueprint.yaml                  # Top-level imports, labels (thin file)
-│       ├── CHANGELOG.yaml                  # Version changelog
-│       ├── top_level/
-│       │   ├── inputs.yaml                 # User-visible inputs + input_groups
-│       │   ├── inputs_hidden.yaml          # Hidden/auto-controlled inputs
-│       │   └── outputs.yaml                # Capabilities (outputs)
+│   ├── jfrog_platform_top_level/      # Top-level orchestrator
+│   │   ├── blueprint.yaml
+│   │   ├── CHANGELOG.yaml
+│   │   ├── top_level/
+│   │   │   ├── inputs.yaml
+│   │   │   ├── inputs_hidden.yaml
+│   │   │   └── outputs.yaml
+│   │   └── applications/
+│   │       ├── 00_input_validator.yaml
+│   │       ├── 01_stack_verifier.yaml
+│   │       └── 03_jfrog_platform.yaml
+│   ├── jfrog_input_validator/         # Central-agent Python validator
+│   │   ├── blueprint.yaml
+│   │   ├── CHANGELOG.yaml
+│   │   ├── inputs/{inputs.yaml,inputs_hidden.yaml}
+│   │   └── application/
+│   │       ├── definitions.yaml
+│   │       └── scripts/validate_inputs.py
+│   ├── jfrog_stack_verifier/          # K8s Job-based cluster verifier
+│   │   ├── blueprint.yaml
+│   │   ├── CHANGELOG.yaml
+│   │   ├── inputs/{inputs.yaml,inputs_hidden.yaml}
+│   │   └── application/
+│   │       ├── definitions.yaml
+│   │       └── scripts/{parse_k8s_secret.py,prepare_registry_data.py,
+│   │                    prepare_job_spec.py,fetch_labels.py,fetch_labels_stop.py}
+│   └── jfrog_platform_component/       # JFrog Platform Helm release
+│       ├── blueprint.yaml
+│       ├── CHANGELOG.yaml
+│       ├── inputs/{inputs.yaml,inputs_hidden.yaml}
+│       ├── sizing/platform-*.yaml        # Generated from the Helm chart (git-ignored)
 │       └── application/
-│           ├── 00_namespace_and_secrets.yaml  # K8s Namespace + Secrets (license, DB creds)
-│           ├── 01_ingress_nginx.yaml          # Ingress-nginx Helm release (conditional)
-│           └── 02_jfrog_platform.yaml         # JFrog Platform Helm release
-├── Makefile                                # Build, sync, validate, clean targets
+│           ├── definitions.yaml          # fetch_labels, namespace, DAP secrets,
+│           │                             # ingress TLS, Helm release (rollback:false),
+│           │                             # LoadBalancer endpoint discovery
+│           └── scripts/{parse_k8s_secret.py,fetch_labels.py,fetch_labels_stop.py,
+│                        compute_ingress_tls.py,compute_key_secret_names.py,
+│                        render_ingress_values.py,resolve_lb_endpoint.py}
+├── Makefile                            # Per-component zips + manifest + bundle
 ├── scripts/
-│   ├── release.sh                          # Interactive release helper
-│   ├── sync_sizing_templates.sh            # Sync sizing templates from chart
-│   ├── sync_networking_modes.sh            # Extract nginx mainConf from chart
-│   ├── merge_nginx_config.py              # Merge nginx mainConf into sizing templates
-│   ├── validate_blueprints.sh              # Local/CI blueprint validator
+│   ├── release.sh                      # Interactive release helper
+│   ├── sync_sizing_templates.sh
+│   ├── sync_networking_modes.sh
+│   ├── merge_nginx_config.py
+│   ├── generate_manifest.py            # SHA256 + Dell manifest emitter
+│   ├── validate_blueprints.sh          # Multi-blueprint validator
 │   └── get_latest_jfrog_platform_version.sh
-├── examples/                               # Sample input configs (not in zip)
-│   ├── bundled-postgres-trial.yaml
-│   ├── bundled-postgres-licensed.yaml
-│   ├── external-postgres-licensed.yaml
-│   ├── ingress-mode.yaml
-│   └── ha-production.yaml
-├── build/                                  # (gitignored) build-time artifacts
-│   └── nginx-main-conf.txt                 # Extracted nginx.conf from chart (worker_processes overridden)
+├── examples/                           # Sample input configs (not in bundle)
 └── README.md
 ```
 
+## Bundle Output
+
+`make all VERSION=1.0.0` produces:
+
+```
+target/
+├── blueprints/
+│   ├── jfrog_platform_top_level.zip
+│   ├── jfrog_input_validator.zip
+│   ├── jfrog_stack_verifier.zip
+│   └── jfrog_platform_component.zip
+├── plugins/                # empty (no custom plugins)
+├── manifest.yaml           # Catalog index (id/revision/archive/checksum)
+└── jfrog-platform.zip       # Bundle delivered to Dell
+```
+
+The bundle zip itself contains `blueprints/`, `plugins/`, and `manifest.yaml` — exactly the layout described in the Dell *Blueprint Structure Guide*.
+
+### Versioning
+
+- **Bundle version** (CLI / GitHub release): 3-part SemVer (`1.0.0`).
+- **Manifest revision** (per-blueprint, per Dell guide): 4-part `MAJOR.MINOR.PATCH.BUILD` (`1.0.0.0`). The Makefile auto-derives the 4-part revision from the SemVer bundle version.
+- **CHANGELOG.yaml** entries: 3-part SemVer.
+- **Blueprint IDs** match the directory name (snake_case) and the `id:` in `manifest.yaml`.
+
 ## Prerequisites
 
-- **Dell Application Platform (DAP)** with the Helm plugin (`>=1.4.0.0, <2.0.0.0`) and Kubernetes plugin (`>=3.3.0.0, <4.0.0.0`)
-- A Kubernetes cluster with a valid kubeconfig stored as a DAP secret (`type: k8s`)
-- **For licensed deployments:** An Artifactory license stored as a **DAP general secret** containing the raw license text (starting with `products:`). Do **not** base64-encode the value — the Helm chart handles encoding internally. Set `create_license_secret` to `1` and select the secret as `license_secret_ref` when deploying. If omitted (`create_license_secret: 0`), Artifactory starts in trial mode.
-- **For external database:** Three DAP general secrets storing the PostgreSQL admin password, application database username, and application database password. These are referenced by `database_admin_password`, `database_user`, and `database_password` inputs (visible when `postgresql_enabled` is `"false"`). Set `create_external_db_secret` to `1` to create the K8s secret with these values.
+- **Dell Application Platform (DAP)** with the Helm plugin (`>=1.4.3.0, <2.0.0.0`) and Kubernetes plugin (`>=3.4.1.0, <4.0.0.0`).
+- A Kubernetes cluster reachable from DAP, with credentials stored as a DAP secret of type `k8s` containing the keys `host`, `port`, `verify_ssl`, `ssl_ca_cert` (plus `cert_file`/`key_file` for TLS auth, or `token` for Token auth).
+- A DAP infrastructure deployment whose ID is supplied as `target_deployment_id` (`type: deployment_id`) so the JFrog Platform deployment can copy the `target_id` label.
+- **External PostgreSQL credentials** (default mode, `postgresql_enabled="false"`): a single DAP Basic Authentication secret for the Artifactory PostgreSQL user (`database_credentials`, holding `username`/`password`), plus a DAP `general` secret for the admin password (`database_admin_password`). Bundled mode (`postgresql_enabled="true"`) skips both — use it only for trial / dev / single-replica deployments.
+- For licensed deployments: a DAP general secret containing the raw Artifactory license text. **Required** when `sizing_template` is `medium`, `large`, `xlarge`, or `2xlarge` (Enterprise license, one per replica) — the input validator fails fast when `apply_license_secret="false"` or `license_secret_ref` is unset for those tiers.
+- For master/join key override (optional, any sizing tier): two DAP general secrets containing the raw key material. The master key must be exactly **64 hex chars** (`openssl rand -hex 32`); the join key must be exactly **32 hex chars** (`openssl rand -hex 16`). The validator enforces both format and length.
 
-## Blueprint Validation
+## Validation
 
-Blueprint validation runs automatically in pull requests via the GitHub Actions workflow `Validate Dell Blueprints`.
-
-Run the same validator locally:
+PR validation runs via `Validate Dell Blueprints / validate`. Run locally:
 
 ```bash
 ./scripts/validate_blueprints.sh
 ```
 
-For branch protection, set the required status check to:
+The validator understands all four blueprint kinds (top-level orchestrator, helm component, kubernetes utility, central-agent utility) and applies the helm-chain check only to helm-typed blueprints. It also enforces the catalog label scheme — `csys-obj-type` under `labels`, `env` under `blueprint_labels`, and `csys-blueprint-type` on every non-orchestrator (utility/helm) blueprint.
 
-- `Validate Dell Blueprints / validate`
+The Python scripts under `blueprints/*/application/scripts/` are kept clean under open-source static analysis — `bandit` (no security findings), `ruff` (no bugs/code-smell findings beyond intentional line-length), and `yamllint` (using `.yamllint`) on the blueprint YAML.
 
-## Releasing a New Version
-
-Releases are automated via GitHub Actions. When a version tag (`JFrog-Dell-Blueprints/v*`) is pushed, the workflow:
-
-1. Syncs sizing templates from the JFrog Platform Helm chart
-2. Extracts the NGINX `mainConf` from the chart (overriding `worker_processes` to prevent OOM)
-3. Merges the `mainConf` into each sizing template's `nginx:` block (so the single `values_file` contains everything)
-4. Strips Go template whitespace trim modifiers (`{{-`/`-}}`) to preserve newlines in the rendered `nginx.conf`
-5. Injects the resolved chart version into `inputs_hidden.yaml`
-6. Zips the blueprint and sizing templates into a release archive
-
-The archive extracts to a versioned root folder:
-
-- `jfrog-dell-<version>/blueprint.yaml`
-- `jfrog-dell-<version>/CHANGELOG.yaml`
-- `jfrog-dell-<version>/top_level/` (inputs, outputs)
-- `jfrog-dell-<version>/application/` (Helm release nodes)
-- `jfrog-dell-<version>/sizing/` (generated from Helm chart, with nginx config merged)
-
-The `scripts/` directory is **not** included in the release artifact — it is only used during development and CI.
-
-### Building Artifacts Locally
-
-Build the zip artifact using `make`:
+## Building the Bundle
 
 ```bash
-make all VERSION=1.0.0
+make all VERSION=1.0.0                       # Builds full bundle
+make all VERSION=1.0.0 CHART_VERSION=11.5.2  # Pin chart version
+make sync                                    # Sync sizing + nginx config only
+make validate                                # Run blueprint validation
+make clean                                   # Remove target/ and build/
 ```
 
-Specify a Helm chart version:
+The Makefile orchestrates: sync sizing/nginx -> stage each component -> patch `chart_version` defaults in each component's `inputs_hidden.yaml` -> zip per-component -> SHA256 + emit `manifest.yaml` -> bundle. The final bundle is always `target/jfrog-platform.zip` (no version suffix); the SemVer lives on the GitHub release page and in `manifest.yaml`.
 
-```bash
-make all VERSION=1.0.0 CHART_VERSION=11.5.2
-```
-
-The artifact is written to `target/jfrog-dell-<VERSION>.zip`. Sizing templates and NGINX config are automatically synced from the Helm chart and merged during the build.
-
-Other useful targets:
-
-```bash
-make sync                       # Sync sizing + nginx config only
-make validate                   # Run blueprint validation
-make clean                      # Remove target/ and build/
-```
-
-### Interactive Release Process
-
-Use the helper script to walk through the release process interactively:
-
-```bash
-./scripts/release.sh
-```
-
-Or run it non-interactively:
+## Releasing
 
 ```bash
 NEW_VERSION=1.0.0 ./scripts/release.sh -y
 ```
 
-The script will:
+The release helper creates `jfrog-dell-blueprints/v1.0.0` branch + tag and pushes the tag, which triggers the `Release JFrog Dell Blueprint` workflow that builds and publishes the bundle as a GitHub release asset.
 
-1. Check out the default branch and pull latest
-2. Create a `JFrog-Dell-Blueprints/v<version>` branch
-3. Push the branch and create an annotated `JFrog-Dell-Blueprints/v<version>` tag
-4. Push the tag, which triggers the GitHub Actions workflow to build and publish the release
+## Dell Review Items Addressed in v1.0.0 (INST-22974)
 
-#### Specifying Helm Chart Version in CI
+All 10 items from the Dell blueprint review (`jfrog_blueprint_review.pdf`) are addressed; numbering matches the review document.
 
-By default, releases sync sizing templates from the **latest** JFrog Platform Helm chart version. To use a specific chart version, trigger the workflow manually with `chart_version` input:
+| # | Review Item | Resolution |
+|---|---|---|
+| 1 | Missing input validation node | `jfrog_input_validator` component runs Python pre-create validation (formats + DAP secret existence/structure) on the central deployment agent. |
+| 2 | Missing stack verification component | `jfrog_stack_verifier` component runs a Kubernetes Job that checks K8s version, ready nodes, storage class, ingress class, and external DB reachability. |
+| 3 | No service composition (top-level blueprint) | `jfrog_platform_top_level` orchestrates three `dell.nodes.ServiceComponent`s with explicit `depends_on` ordering. |
+| 4 | Integer inputs use `valid_values` instead of `in_range` (Dell IN-007) | User-facing toggles are exposed as `valid_values: ["true", "false"]` strings (the validator derives the 0/1 integers internally via `_toggle_int`); `min_ready_nodes` uses `in_range: [1, 10]`. |
+| 5 | Namespace input missing `allow_update: false` | Set on `namespace` at both top-level and component blueprints. |
+| 6 | `release_name` / `chart_version` missing explicit `allow_update` | `release_name=false`; `chart_version=true`. |
+| 7 | Missing `rollback: false` in Helm releases | Added to `jfrog_platform_release`. |
+| 8 | K8s credentials documentation | `k8s_credentials` description documents the required keys (`host`, `port`, `verify_ssl`, `ssl_ca_cert`, plus `cert_file`/`key_file` for TLS or `token` for Token auth); `validate_inputs.py` validates the k8s secret structure per `verify_ssl` type. Proxy defaults are applied in `parse_k8s_secret.py`. |
+| 9 | Helm repo always created (air-gapped failure) | The JFrog Platform Helm repo URL (`jfrog_helm_repo_url`) is a hidden input that can be repointed at an internal mirror for air-gapped deployments. The ingress controller is a cluster prerequisite (not installed by this bundle), so it adds no Helm-repo dependency. |
+| 10 | Misnamed `inputs_hidden.yaml` | Cleaned up so it holds only non-user-facing inputs (e.g. `blueprint_ids`, `*_revision_id`, `blueprint_job_image`, `k8s_min_version`, `min_ready_nodes`, `chart_version`, plus the hidden air-gap/registry URLs and pull-secret settings). |
 
-```bash
-gh workflow run release.yaml -f chart_version=11.5.1
-```
+### Additional improvements delivered alongside the review items
 
-## Checking the Latest JFrog Platform Helm Chart Version
+- **SaaS DAPO label linkage** — `target_deployment_id` input (`type: deployment_id`) + `fetch_labels` node copies the `target_id` label onto the deployment.
+- **External database credentials** — `database_credentials` is a single DAP Basic Authentication secret (`type: secret_key`, `constraints: - type: basic_auth_credentials`) holding `username`/`password`, required when `postgresql_enabled="false"`. The validator checks both keys are present and non-empty.
+- **Air-gapped support** — `jfrog_helm_repo_url` and `container_registry_name` are hidden inputs that can be repointed at internal mirrors (edit `inputs_hidden.yaml` before building the bundle).
+- **Manifest-indexed bundle** — `scripts/generate_manifest.py` emits a `manifest.yaml` with SHA256 per component and a 4-part revision auto-derived from the bundle SemVer.
+- **Optional master/join key DAP-secret injection** — `apply_master_key_secret` + `master_key_secret_ref` and `apply_join_key_secret` + `join_key_secret_ref` let users replace the chart's hardcoded insecure default master/join keys with values held in DAP general secrets. The validator enforces format (64 hex chars / 32 hex chars) when the corresponding toggle is `1`; the toggles are independent of `sizing_template`.
+- **`chart_version` is hidden** — the `jfrog/jfrog-platform` chart version lives in `inputs_hidden.yaml` across the orchestrator, the input validator, and the JFrog Platform component; the Makefile patches the default from `0.0.0` to the resolved chart version at packaging time so the bundle ships pinned and the customer never edits it.
+- **Version-less bundle filename** — `make all` produces `target/jfrog-platform.zip` (no version suffix); the GitHub release page carries the SemVer version, and per-component revisions are tracked inside `manifest.yaml`.
+- **Ingress TLS** — `ingress_tls_enabled` + `ingress_tls_secret_ref` (a required DAP `general` secret holding `tls.crt`/`tls.key`) drive the Artifactory Ingress over HTTPS. A `compute_ingress_tls` node resolves `tls_secret_name_effective` (the Kubernetes TLS secret name) and `url_scheme`. The `tls:` Helm values block (`secretName` + `hosts`) is written by `render_ingress_values.py` **only when TLS is enabled** — it is fully absent when disabled, so no stray `tls:` block appears on the Ingress object. The `ingress_tls_secret_ref` input is conditionally required (`only_with: ingress_enabled: "true", ingress_tls_enabled: "true"`).
+- **Ingress annotations** — `ingress_annotations` (a `dict` input, default `{}`) is shown in the UI only when Ingress mode is active (`only_with: ingress_enabled: "true"`). It is rendered to a Helm values file by `render_ingress_values.py` (written under the per-deployment work directory via `ctx.local_deployment_workdir()`, not `/tmp`) and merged via a `--values` flag scoped to install/upgrade (not uninstall). This keeps values in their exact YAML form (numbers, booleans, multi-line blocks) which `helm --set` cannot represent. `nginx.org/redirect-to-https` is blueprint-managed from `ingress_tls_enabled` (`"false"` when TLS is off so plain HTTP works, omitted when on). No default annotations are applied — the deployer supplies annotations for their specific controller.
+- **Supported ingress controllers** — only the **NGINX Ingress Controller** (from NGINX Inc. / F5 — the controller that fronts the NGINX web server as a reverse proxy, identified by `nginx.org/*` annotations and the `nginx.org/ingress-controller` IngressClass) is certified for this blueprint. The blueprint manages `nginx.org/*` annotations (such as `nginx.org/redirect-to-https`) that this controller consumes. The community `ingress-nginx` controller (`nginx.ingress.kubernetes.io/*` annotations) and other controllers (HAProxy, Traefik, Istio, etc.) are not certified; they may still be used at the deployer's own discretion via `ingress_class_name` and controller-specific `ingress_annotations`, but the `nginx.org/*` annotations the blueprint sets are ignored by them.
+- **Service endpoint discovery** — in bundled-NGINX (LoadBalancer) mode, a `check_nginx_service_endpoint` node reads the `<release_name>-artifactory-nginx` Service; an always-on `resolve_lb_endpoint` node turns its external IP into the `platform_url_loadbalancer` capability (a clean string, or empty in Ingress mode rather than an unresolved `get_attribute` expression). Discovery is gated to NGINX mode via `scalable.default_instances`.
+- **Mode-exclusive access URLs** — the two access-URL capabilities are mutually exclusive so the UI only ever shows the URL for the active mode. DAP capabilities always render, so the inactive mode resolves to an empty string instead of a misleading URL: `compute_ingress_tls` emits `platform_url_ingress` (`http(s)://<host>`) only when `ingress_enabled` is true (empty string otherwise), and `resolve_lb_endpoint` emits `platform_url_loadbalancer` (`http://<lb-ip>`) only when a LoadBalancer IP exists. In Ingress mode `platform_url_loadbalancer` is empty; in bundled-NGINX mode `platform_url_ingress` is empty.
+- **"Apply ... Secret" toggles with conditionally-required refs** — the per-secret toggles are labelled `Apply <X> Secret` (Bundled Database, External Database, License, Master Key, Join Key) because the DAP secrets they reference are created by the user ahead of time; the toggle controls whether the blueprint materializes a Kubernetes Secret from them. When `Apply License/Master Key/Join Key Secret` is `"true"`, the matching secret ref (`license_secret_ref` / `master_key_secret_ref` / `join_key_secret_ref`) is shown and **required** via an `only_with` gate, so the form demands it up front instead of failing only at validation time.
+- **Kebab-case persistence values** — the `persistence` input accepts `storage-class` / `storage-type`; the input-validator script and all `only_with` gates use the same kebab-case values across the orchestrator and components.
+- **External PostgreSQL is the default mode** — `postgresql_enabled` defaults to `"false"`. The form opens with the external-DB fields visible (`database_credentials`, `database_admin_password`, `database_host`, `database_port`, `database_ssl_mode`, `apply_external_db_secret`); the input validator's Phase 2 secret-store checks for `database_admin_password` and `database_credentials` (username/password keys) are active by default. Customers who want the bundled subchart explicitly flip the toggle to `"true"`.
 
-Run the helper script to fetch the latest stable version from `charts.jfrog.io`:
+## Security Considerations
 
-```bash
-./scripts/get_latest_jfrog_platform_version.sh
-```
-
-Use the returned version as the `chart_version` input when deploying the blueprint, or as the `CHART_VERSION` parameter when building locally.
-
-## DAP Platform Notes
-
-Some DAP/Cloudify-specific behaviors affect blueprint design:
-
-- **Boolean inputs and Helm**: DAP passes Python `True`/`False` to the Helm plugin, but Helm expects lowercase `"true"`/`"false"`. Use `type: string` with `valid_values: ["true", "false"]` for any value passed to `set_values`.
-- **Integer for scalable instances**: `capabilities.scalable.default_instances` requires an integer. DAP cannot convert `type: boolean` to integer. Use `type: integer` with `valid_values: [0, 1]`.
-- **Integer toggle pattern**: Integer inputs with `valid_values: [0, 1]` drive `scalable.default_instances` on conditional nodes. Hidden integer inputs with `only_with` do **not** reliably resolve to `0` when the condition is unmet. Both `create_bundled_db_secret` and `create_external_db_secret` are kept visible so the user explicitly controls which DB credentials secret is created.
-- **Dict values in set_values**: The Helm plugin raises `unhashable type: 'dict'` when dict-lookup patterns are used in `set_values`. Use simple `type: string` hidden inputs instead.
-- **Values file paths**: The Helm plugin only resolves file paths for the `values_file` property. Paths in `--values` flags are passed as-is to the CLI and will fail. Build-time merge into the `values_file` is the workaround.
-- **License via K8s secret**: License content is stored in a DAP general secret, then written to a K8s Secret (`jfrog-platform-license`) via `dell.nodes.kubernetes.resources.Secret`. The Helm chart references the secret via `artifactory.artifactory.license.secret` and `dataKey`. This avoids multi-line license issues with Helm `--set`.
-- **Database credentials via K8s secrets**: Database credentials are written to a K8s Secret (`jfrog-platform-database-creds`) before Helm install. Two mutually exclusive nodes handle bundled (hardcoded defaults) and external (DAP secrets) modes. The user controls which node is active via visible integer toggles: `create_bundled_db_secret` (visible when `postgresql_enabled: "true"`) and `create_external_db_secret` (visible when `postgresql_enabled: "false"`). Both default to `0`. The JDBC URL is constructed via `concat` to avoid Helm `--set` int64 port coercion (`%!g(int64=5432)`).
-- **Namespace creation**: The namespace is created explicitly via `dell.nodes.kubernetes.resources.Namespace` before secrets and Helm install. The Helm release also includes `--create-namespace` as an idempotent fallback.
-- **NGINX mainConf**: Use the chart's `nginx.mainConf` value to override the default `nginx.conf` (e.g., to set `worker_processes 4` and prevent OOM). This is merged into sizing templates at build time. The `additionalResources` + `customConfigMap` approach is unnecessary.
-- **Secret inputs and only_with**: `type: secret_key` inputs resolve to `None` when hidden via `only_with`. This is safe as long as the consuming node is also scaled to `0` (not instantiated) when the condition is not met. Hidden integer inputs with `only_with` do **not** reliably resolve to `0` when the condition is unmet - avoid relying on hidden integer toggles for mutual exclusion. Use visible user-controlled toggles instead.
-- **Networking toggles**: `nginx_enabled` and `ingress_enabled` must be user-visible inputs (not hidden). DAP cannot derive one input's value from another, so the user must explicitly set both when switching between nginx and ingress modes.
-- **Input derivation**: DAP cannot derive one input's value from another. For conditional resource creation, use visible integer toggles with `only_with` so only the relevant toggle is shown in the UI. Both nodes are mutually exclusive (each depends on `create_namespace`).
+- **Bundled PostgreSQL is trial/dev only — never for production.** When `postgresql_enabled="true"`, the chart's bundled PostgreSQL subchart is deployed with **well-known default credentials** (`postgres` / `artifactory` / `artifactory`), written by the `database_credentials_bundled` node in [definitions.yaml](blueprints/jfrog_platform_component/application/definitions.yaml). These defaults are visible in the blueprint source and the resulting Kubernetes Secret, so bundled mode is intended strictly for trial / dev / single-replica use. **For any production deployment set `postgresql_enabled="false"` and supply credentials via DAP secrets** (`database_credentials` + `database_admin_password`). External PostgreSQL is the default mode for this reason.
+- **Kubernetes Secrets encryption at rest.** The blueprint writes credentials, license, master/join keys, and TLS material to Kubernetes Secrets (base64, not encrypted by the blueprint). Enable **etcd encryption at rest** on the target cluster so these Secrets are protected in the datastore — this is a cluster-operator responsibility.
+- **Pod security context.** Pod-level security controls (`runAsNonRoot`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem`, etc.) are owned by the upstream `jfrog/jfrog-platform` Helm chart. Align them with your cluster's Pod Security Standards via chart values rather than overriding them in the blueprint.
+- **Supply chain.** The stack-verifier image (`blueprint_job_image`) is pinned by digest for tamper-proof, reproducible pulls — the default is the multi-arch manifest-list (index) digest of `dtzar/helm-kubectl:3.19`, so each node still resolves the correct architecture (amd64/arm64/etc.). The input also accepts `image/path:tag@sha256:<digest>` and plain `image/path:tag` forms, and the image can be hosted in an internal registry via the air-gapped settings. To update the pin, resolve the new manifest-list digest with `crane digest dtzar/helm-kubectl:<tag>` (or `docker buildx imagetools inspect`). Helm charts are pulled over HTTPS without signature verification; mirror them to an internal repository for provenance control in regulated environments.
+- **Production TLS.** For production, enable Ingress TLS (`ingress_tls_enabled="true"` with `ingress_tls_secret_ref`) and use a strict database SSL mode (`database_ssl_mode="verify-full"`). These are left configurable rather than enforced so they do not break valid non-production topologies.
 
 ## Contributing
 
-Please read [CONTRIBUTIONS.md](CONTRIBUTIONS.md) for details on how to contribute to this project.
+Please read [CONTRIBUTIONS.md](CONTRIBUTIONS.md).
 
 ## License
 
-Copyright 2026 JFrog Ltd.
-
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full license text.
+Copyright 2026 JFrog Ltd. Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).

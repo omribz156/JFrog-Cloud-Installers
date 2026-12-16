@@ -1,0 +1,30 @@
+# Copyright (c) 2026 JFrog Ltd. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0.
+# See LICENSE file in the project root for full license information.
+---
+
+tosca_definitions_version: dell_1_1
+
+description: Changelog for jfrog_stack_verifier
+
+imports:
+  - dell/types/types.yaml
+
+labels:
+  csys-obj-type:
+    values:
+      - environment
+
+blueprint_labels:
+  csys-blueprint-type:
+    values:
+      - utility
+
+dsl_definitions:
+  changelog:
+    1.0.0:
+      - description: >-
+          Initial release. Runs a pre-flight Kubernetes Job to verify
+          K8s version, ready-node count, storage class, ingress class,
+          and external database TCP reachability.

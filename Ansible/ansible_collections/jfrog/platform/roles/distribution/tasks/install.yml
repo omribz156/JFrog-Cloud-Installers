@@ -97,6 +97,7 @@
     owner: "{{ distribution_user }}"
     group: "{{ distribution_group }}"
     mode: 0640
+  no_log: true
 
 - name: Check if install.sh wrapper script exist
   become: true
@@ -132,6 +133,7 @@
     src: "{{ distribution_system_yaml_template }}"
     dest: "{{ distribution_home }}/var/etc/system.yaml"
     mode: 0644
+  no_log: true
   when:
     - distribution_systemyaml is defined
     - distribution_systemyaml | length > 0
@@ -146,14 +148,8 @@
     mode: 0644
   notify: Restart distribution
 
-- name: Update distribution permissions
-  become: true
-  ansible.builtin.file:
-    path: "{{ distribution_home }}"
-    state: directory
-    recurse: true
-    owner: "{{ distribution_user }}"
-    group: "{{ distribution_group }}"
+- name: Ensure permissions are correct
+  ansible.builtin.include_tasks: shared/ensure_permissions_correct.yml
 
 - name: Install Distribution as a service
   become: true
@@ -173,6 +169,6 @@
     status_code: 200
   register: result
   until: result is succeeded
-  retries: 40
-  delay: 10
+  retries: "{{ distribution_health_retries }}"
+  delay: "{{ distribution_health_delay }}"
   when: not ansible_check_mode
